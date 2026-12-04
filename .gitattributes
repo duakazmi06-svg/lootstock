@@ -1,0 +1,4 @@
+# Keep Linux line endings in the repo so files work inside the containers.
+* text=auto eol=lf
+*.png binary
+*.jpg binary

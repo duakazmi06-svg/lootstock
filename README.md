@@ -11,15 +11,16 @@ Requirements: Docker Desktop.
 ```
 docker compose up -d
 docker compose ps
+docker compose run --rm ingestor
 ```
 
-- RabbitMQ UI: http://localhost:15672 (guest / guest)
+- RabbitMQ UI: http://localhost:15672 (lootstock / lootstock)
 - Database: `docker compose exec postgres psql -U lootstock -d lootstock`
 
 ## Progress
 
 - [x] Step 1: PostgreSQL + RabbitMQ with the database schema
-- [ ] Step 2: Ingestor (Skinport -> staging -> queue)
+- [x] Step 2: Ingestor (Skinport -> staging -> queue)
 - [ ] Step 3: Worker (clean -> upsert -> ack)
 - [ ] Step 4: Steam watchlist + CSV inbox
 - [ ] Step 5: Scaling to 4 workers, retries, dead-letter queue
