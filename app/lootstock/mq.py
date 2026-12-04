@@ -45,3 +45,17 @@ def publish_batches(messages):
             )
     finally:
         connection.close()
+
+
+def publish_raw(channel, queue, body, headers=None):
+    """Re-send a message body to a queue (used for retries and the dead-letter queue)."""
+    channel.basic_publish(
+        exchange="",
+        routing_key=queue,
+        body=body,
+        properties=pika.BasicProperties(
+            delivery_mode=pika.DeliveryMode.Persistent,
+            content_type="application/json",
+            headers=headers or {},
+        ),
+    )

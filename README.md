@@ -12,6 +12,7 @@ Requirements: Docker Desktop.
 docker compose up -d
 docker compose ps
 docker compose run --rm ingestor
+docker compose logs -f worker
 ```
 
 - RabbitMQ UI: http://localhost:15672 (lootstock / lootstock)
@@ -21,9 +22,9 @@ docker compose run --rm ingestor
 
 - [x] Step 1: PostgreSQL + RabbitMQ with the database schema
 - [x] Step 2: Ingestor (Skinport -> staging -> queue)
-- [ ] Step 3: Worker (clean -> upsert -> ack)
+- [x] Step 3: Worker (clean -> upsert -> ack, retries, dead-letter queue)
 - [ ] Step 4: Steam watchlist + CSV inbox
-- [ ] Step 5: Scaling to 4 workers, retries, dead-letter queue
+- [ ] Step 5: Scheduler every 5 minutes + scaling to 4 workers
 - [ ] Step 6: Redis + FastAPI WebSocket + dashboard
 - [ ] Step 7: Prometheus + Grafana
 - [ ] Step 8: Viva demo scripts

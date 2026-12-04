@@ -26,13 +26,17 @@ CREATE TABLE batches (
 );
 
 -- One row per item, shared by both markets.
+-- Knives like the Doppler share one name across "phases" (Phase 1-4, Ruby...),
+-- so an item is identified by its name AND its version ('' when there is none).
 CREATE TABLE items (
     item_id           SERIAL PRIMARY KEY,
-    market_hash_name  TEXT NOT NULL UNIQUE, -- "StatTrak™ AK-47 | Redline (Field-Tested)"
-    weapon            TEXT,                 -- AK-47
+    market_hash_name  TEXT NOT NULL,        -- "StatTrak™ AK-47 | Redline (Field-Tested)"
+    version           TEXT NOT NULL DEFAULT '',  -- "Phase 2", "Ruby" or ''
+    weapon            TEXT,                 -- AK-47 (or Sticker, Charm... for non-weapons)
     skin              TEXT,                 -- Redline
-    wear              TEXT,                 -- Field-Tested
-    stattrak          BOOLEAN NOT NULL DEFAULT FALSE
+    wear              TEXT,                 -- Field-Tested (NULL for items without wear)
+    stattrak          BOOLEAN NOT NULL DEFAULT FALSE,
+    UNIQUE (market_hash_name, version)
 );
 
 -- Price history. The UNIQUE key is what makes replays safe (idempotency).
