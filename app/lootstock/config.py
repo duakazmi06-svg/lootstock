@@ -6,7 +6,13 @@ DATABASE_URL = os.getenv("DATABASE_URL", "postgresql://lootstock:lootstock@local
 STAGING_DIR = os.getenv("STAGING_DIR", "./staging")
 
 SKINPORT_URL = "https://api.skinport.com/v1/items"
+STEAM_URL = "https://steamcommunity.com/market/priceoverview/"
+STEAM_DELAY_SECONDS = float(os.getenv("STEAM_DELAY_SECONDS", "3"))  # pause between Steam calls
 CHUNK_SIZE = int(os.getenv("CHUNK_SIZE", "500"))   # items per queue message
 
 QUEUE_RAW = "prices.raw"     # chunks waiting for a worker
-QUEUE_DEAD = "prices.dead"   # chunks that failed 3 times (used from step 5)
+QUEUE_DEAD = "prices.dead"   # chunks that failed 3 times
+
+GAP_ALERT_PCT = float(os.getenv("GAP_ALERT_PCT", "5"))      # profit after fees that counts as a gap
+SPIKE_ALERT_PCT = float(os.getenv("SPIKE_ALERT_PCT", "15"))  # price change in about an hour
+TRADE_UTC_OFFSET_HOURS = 5   # CSV times without a timezone are Pakistan time (UTC+5)

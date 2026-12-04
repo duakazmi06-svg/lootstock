@@ -2,6 +2,7 @@
 # Start the always-on services:  docker compose up -d
 # Run the ingestor once:         docker compose run --rm ingestor
 # Watch the worker:              docker compose logs -f worker
+# Drop a messy trade CSV:        docker compose run --rm make-trades
 # Stop everything:               docker compose down        (keeps data)
 # Wipe all data:                 docker compose down -v     (re-runs db/init.sql next start)
 
@@ -58,6 +59,15 @@ services:
     depends_on:
       rabbitmq:
         condition: service_healthy
+
+  make-trades:
+    image: lootstock-app
+    entrypoint: ["python", "-m", "lootstock.make_trades"]
+    profiles: ["jobs"]      # only runs on demand: docker compose run --rm make-trades
+    environment:
+      STAGING_DIR: /staging
+    volumes:
+      - ./staging:/staging
 
   worker:
     build: ./app

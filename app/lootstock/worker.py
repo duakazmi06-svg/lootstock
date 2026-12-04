@@ -1,16 +1,18 @@
-"""Worker: take one chunk from the queue, clean it, save it, then ack.
+"""Worker: take one batch from the queue, clean it, save it, then ack.
 
-Several identical workers can run at once; RabbitMQ gives each chunk to exactly one.
+Several identical workers can run at once; RabbitMQ gives each batch to exactly one.
 
 Rules:
 - Ack only AFTER the database commit. If the worker dies before that,
-  RabbitMQ hands the chunk to another worker, so nothing is lost.
-- A chunk with bad data is retried up to 3 times, then sent to the dead-letter queue.
-- If the database is down, that is not the chunk's fault: wait and try again
+  RabbitMQ hands the batch to another worker, so nothing is lost.
+- A batch with bad data is retried up to 3 times, then sent to the dead-letter queue.
+- If the database is down, that is not the batch's fault: wait and try again
   without counting it as a failed attempt.
 
 Run it:  docker compose up -d worker
 """
+import csv
+import io
 import json
 import socket
 import sys
@@ -18,11 +20,10 @@ import time
 from functools import lru_cache
 from pathlib import Path
 
-import pika
 import psycopg
 
 from . import config, mq
-from .transform import BadItem, SkipItem, clean_skinport_item
+from .transform import BadItem, SkipItem, clean_skinport_item, clean_steam_item, clean_trade, name_key
 
 MAX_ATTEMPTS = 3
 DB_RETRY_SECONDS = 5
@@ -30,52 +31,81 @@ WORKER_NAME = socket.gethostname()   # each container has its own name
 
 
 class BadChunk(Exception):
-    """The chunk itself can't be processed (missing file, broken JSON...)."""
+    """The batch itself can't be processed (missing file, broken JSON...)."""
+
+
+# ---------- reading raw files ----------
+
+@lru_cache(maxsize=2)
+def read_raw(relative_path):
+    """Read a raw file from staging. Cached, because the ~76 chunks of one
+    Skinport snapshot all point to the same file and it only needs reading once."""
+    try:
+        return (Path(config.STAGING_DIR) / relative_path).read_bytes()
+    except FileNotFoundError:
+        raise BadChunk(f"raw file missing: {relative_path}")
 
 
 @lru_cache(maxsize=2)
-def load_file(relative_path):
-    """Read a raw file from staging. Cached, because the ~76 chunks of one
-    snapshot all point to the same file and it only needs reading once."""
-    path = Path(config.STAGING_DIR) / relative_path
+def read_json(relative_path):
     try:
-        return json.loads(path.read_bytes())
-    except FileNotFoundError:
-        raise BadChunk(f"raw file missing: {relative_path}")
+        return json.loads(read_raw(relative_path))
     except json.JSONDecodeError as error:
         raise BadChunk(f"raw file is not valid JSON: {error}")
 
 
-def load_fees(conn):
-    return {market: float(fee) for market, fee in conn.execute("SELECT market, seller_fee FROM market_fees")}
+def read_csv_rows(relative_path):
+    text = read_raw(relative_path).decode("utf-8-sig", errors="replace")
+    reader = csv.DictReader(io.StringIO(text))
+    if not reader.fieldnames or "trade_id" not in [f.strip().lower() for f in reader.fieldnames]:
+        raise BadChunk("CSV has no trade_id column")
+    return [{(k or "").strip().lower(): v for k, v in row.items()} for row in reader]
 
 
-def clean_chunk(msg, fees):
-    """Clean every item in this chunk's slice of the raw file."""
-    if msg.get("source") != "skinport":
-        raise BadChunk(f"unknown source {msg.get('source')}")
-    items = load_file(msg["file"])[msg["start"]:msg["end"]]
+def load_table(conn, sql):
+    return {key: float(value) for key, value in conn.execute(sql)}
 
+
+# ---------- cleaning one batch ----------
+
+def clean_items(raw_items, clean_one):
+    """Clean every item; skipped and invalid items are counted, not stored."""
     rows, skipped, bad = {}, 0, 0
-    for raw in items:
+    for raw in raw_items:
         try:
-            row = clean_skinport_item(raw, fees["skinport"])
+            row = clean_one(raw)
         except SkipItem:
             skipped += 1
             continue
-        except (BadItem, ValueError, TypeError):
+        except (BadItem, ValueError, TypeError, AttributeError):
             bad += 1
             continue
-        # Remove duplicates: the same item twice in one chunk is kept once.
-        rows[(row["market_hash_name"], row["version"])] = row
-
-    if items and bad == len(items):
-        raise BadChunk("every item in the chunk was invalid")
+        rows[(row["market_hash_name"], row["version"])] = row   # duplicates kept once
+    if raw_items and bad == len(raw_items):
+        raise BadChunk("every item in the batch was invalid")
     return list(rows.values()), skipped, bad
 
 
+def clean_market_batch(msg, fees):
+    """Skinport chunk or Steam batch -> clean price rows for one market."""
+    if msg["source"] == "skinport":
+        items = read_json(msg["file"])[msg["start"]:msg["end"]]
+        rows, skipped, bad = clean_items(items, lambda raw: clean_skinport_item(raw, fees["skinport"]))
+    else:
+        answers = read_json(msg["file"])["results"][msg["start"]:msg["end"]]
+
+        def clean_answer(answer):
+            if answer.get("http_status") != 200 or not answer.get("body"):
+                raise BadItem(f"Steam answered {answer.get('http_status')}")
+            return clean_steam_item(answer["market_hash_name"], json.loads(answer["body"]), fees["steam"])
+        rows, skipped, bad = clean_items(answers, clean_answer)
+    return rows, skipped, bad
+
+
+# ---------- saving ----------
+
 def mark_batch(conn, msg, status, rows_written=None, error=None, new_attempt=False):
-    """Create or update this chunk's row in the batches table."""
+    """Create or update this batch's row in the batches table."""
     conn.execute(
         """INSERT INTO batches (batch_id, source, file_path, status, attempts, rows_written, error)
            VALUES (%(id)s, %(source)s, %(file)s, %(status)s, %(attempts)s, %(rows)s, %(error)s)
@@ -91,8 +121,8 @@ def mark_batch(conn, msg, status, rows_written=None, error=None, new_attempt=Fal
     )
 
 
-def save_rows(conn, rows, msg):
-    """Upsert items and prices. ON CONFLICT means running the same chunk twice
+def save_prices(conn, rows, msg, market):
+    """Upsert items and prices. ON CONFLICT means running the same batch twice
     updates the same rows instead of adding duplicates (idempotency)."""
     with conn.cursor() as cur:
         cur.executemany(
@@ -111,37 +141,139 @@ def save_rows(conn, rows, msg):
         ids = {(name, version): item_id for item_id, name, version in cur.fetchall()}
 
         for row in rows:
-            row["item_id"] = ids[(row["market_hash_name"], row["version"])]
-            row["captured_at"] = msg["captured_at"]
-            row["batch_id"] = msg["batch_id"]
+            row.update(item_id=ids[(row["market_hash_name"], row["version"])], market=market,
+                       captured_at=msg["captured_at"], batch_id=msg["batch_id"])
+            row.setdefault("volume_24h", None)
         cur.executemany(
-            """INSERT INTO prices (item_id, market, captured_at, lowest_usd, median_usd, net_usd, listings, batch_id)
-               VALUES (%(item_id)s, 'skinport', %(captured_at)s, %(lowest_usd)s, %(median_usd)s,
-                       %(net_usd)s, %(listings)s, %(batch_id)s)
+            """INSERT INTO prices (item_id, market, captured_at, lowest_usd, median_usd, net_usd,
+                                   listings, volume_24h, batch_id)
+               VALUES (%(item_id)s, %(market)s, %(captured_at)s, %(lowest_usd)s, %(median_usd)s,
+                       %(net_usd)s, %(listings)s, %(volume_24h)s, %(batch_id)s)
                ON CONFLICT (item_id, market, captured_at) DO UPDATE SET
                    lowest_usd = EXCLUDED.lowest_usd,
                    median_usd = EXCLUDED.median_usd,
                    net_usd = EXCLUDED.net_usd,
                    listings = EXCLUDED.listings,
+                   volume_24h = EXCLUDED.volume_24h,
                    batch_id = EXCLUDED.batch_id""",
             rows,
         )
+    return [row["item_id"] for row in rows]
+
+
+# An item is "liquid" (worth alerting on) if Skinport has at least 5 listings
+# or Steam sold at least 10 in the last 24 hours. One odd listing can fake a big gap.
+LIQUID = """((%(p)s.market = 'skinport' AND %(p)s.listings >= 5)
+          OR (%(p)s.market = 'steam' AND %(p)s.volume_24h >= 10))"""
+
+
+def detect_alerts(conn, item_ids, captured_at):
+    """Create alerts for the items in this batch. Runs after every batch, so
+    whichever market's batch arrives second creates the gap alert.
+
+    gap:   buy at the lowest price on one market, sell on the other; the profit
+           after the seller fee is at least GAP_ALERT_PCT %.
+    spike: the price moved at least SPIKE_ALERT_PCT % since about an hour ago.
+    At most one alert per item, type and hour (the alerts table's key)."""
+    params = {"ids": item_ids, "t": captured_at,
+              "gap": config.GAP_ALERT_PCT, "spike": config.SPIKE_ALERT_PCT}
+    gaps = conn.execute(
+        f"""INSERT INTO alerts (item_id, type, value, window_start)
+            SELECT buy.item_id, 'gap',
+                   round((sell.net_usd - buy.lowest_usd) / buy.lowest_usd * 100, 2),
+                   date_trunc('hour', buy.captured_at)
+            FROM prices buy
+            JOIN prices sell ON sell.item_id = buy.item_id
+                            AND sell.captured_at = buy.captured_at
+                            AND sell.market <> buy.market
+            WHERE buy.item_id = ANY(%(ids)s) AND buy.captured_at = %(t)s
+              AND (sell.net_usd - buy.lowest_usd) / buy.lowest_usd * 100 >= %(gap)s
+              AND {LIQUID % {'p': 'buy'}} AND {LIQUID % {'p': 'sell'}}
+            ON CONFLICT (item_id, type, window_start) DO UPDATE SET value = EXCLUDED.value""",
+        params,
+    ).rowcount
+    spikes = conn.execute(
+        f"""INSERT INTO alerts (item_id, type, value, window_start)
+            SELECT now_p.item_id, 'spike',
+                   round((now_p.lowest_usd - before.lowest_usd) / before.lowest_usd * 100, 2),
+                   date_trunc('hour', now_p.captured_at)
+            FROM prices now_p
+            JOIN LATERAL (
+                SELECT lowest_usd FROM prices old
+                WHERE old.item_id = now_p.item_id AND old.market = now_p.market
+                  AND old.captured_at BETWEEN now_p.captured_at - interval '65 minutes'
+                                          AND now_p.captured_at - interval '55 minutes'
+                ORDER BY old.captured_at DESC LIMIT 1
+            ) before ON true
+            WHERE now_p.item_id = ANY(%(ids)s) AND now_p.captured_at = %(t)s
+              AND abs(now_p.lowest_usd - before.lowest_usd) / before.lowest_usd * 100 >= %(spike)s
+              AND {LIQUID % {'p': 'now_p'}}
+            ON CONFLICT (item_id, type, window_start) DO UPDATE SET value = EXCLUDED.value""",
+        params,
+    ).rowcount
+    return gaps + spikes
+
+
+def save_trades(conn, msg):
+    """CSV batch -> trades. Typed item names are matched to known items loosely
+    (case, ★, ™ and wear abbreviations ignored); unknown items are invalid rows."""
+    fx_rates = load_table(conn, "SELECT currency, usd_per_unit FROM fx_rates")
+    raw_rows = read_csv_rows(msg["file"])
+    trades, bad = {}, 0
+    for raw in raw_rows:
+        try:
+            trade = clean_trade(raw, fx_rates)
+        except (BadItem, ValueError, TypeError):
+            bad += 1
+            continue
+        trades[trade["trade_id"]] = trade          # same trade_id twice -> kept once
+
+    known = {}
+    if trades:
+        rows = conn.execute("SELECT item_id, market_hash_name FROM items WHERE version = ''").fetchall()
+        known = {name_key(name): item_id for item_id, name in rows}
+    clean = []
+    for trade in trades.values():
+        if trade["key"] not in known:
+            bad += 1
+            continue
+        clean.append({**trade, "item_id": known[trade["key"]], "batch_id": msg["batch_id"]})
+
+    if raw_rows and not clean:
+        raise BadChunk("no valid trades in the file")
+    conn.cursor().executemany(
+        """INSERT INTO trades (trade_id, item_id, side, price_usd, traded_at, batch_id)
+           VALUES (%(trade_id)s, %(item_id)s, %(side)s, %(price_usd)s, %(traded_at)s, %(batch_id)s)
+           ON CONFLICT (trade_id) DO UPDATE SET
+               item_id = EXCLUDED.item_id, side = EXCLUDED.side, price_usd = EXCLUDED.price_usd,
+               traded_at = EXCLUDED.traded_at, batch_id = EXCLUDED.batch_id""",
+        clean,
+    )
+    return len(clean), len(raw_rows) - len(clean) - bad, bad
 
 
 def process(msg):
-    """Clean and store one chunk. Everything is written in ONE transaction:
+    """Clean and store one batch. Everything is written in ONE transaction:
     either all rows and the 'done' status are saved, or none of them are."""
+    if msg.get("source") not in ("skinport", "steam", "csv"):
+        raise BadChunk(f"unknown source {msg.get('source')}")
     with psycopg.connect(config.DATABASE_URL, connect_timeout=3) as conn:
         mark_batch(conn, msg, "processing", new_attempt=True)
         conn.commit()
 
-        fees = load_fees(conn)
-        rows, skipped, bad = clean_chunk(msg, fees)
-        if rows:
-            save_rows(conn, rows, msg)
-        mark_batch(conn, msg, "done", rows_written=len(rows))
-        conn.commit()   # <- only after this line is the chunk safely stored
-    return len(rows), skipped, bad
+        alerts = 0
+        if msg["source"] == "csv":
+            saved, skipped, bad = save_trades(conn, msg)
+        else:
+            fees = load_table(conn, "SELECT market, seller_fee FROM market_fees")
+            rows, skipped, bad = clean_market_batch(msg, fees)
+            saved = len(rows)
+            if rows:
+                item_ids = save_prices(conn, rows, msg, msg["source"])
+                alerts = detect_alerts(conn, item_ids, msg["captured_at"])
+        mark_batch(conn, msg, "done", rows_written=saved)
+        conn.commit()   # <- only after this line is the batch safely stored
+    return saved, skipped, bad, alerts
 
 
 def record_failure(msg, error, final):
@@ -165,10 +297,10 @@ def handle_message(channel, method, properties, body):
         return
 
     try:
-        rows, skipped, bad = process(msg)
+        saved, skipped, bad, alerts = process(msg)
     except psycopg.OperationalError as error:
-        # Database is down: not this chunk's fault. Put it back and wait.
-        print(f"[{WORKER_NAME}] database unavailable, will retry {msg['batch_id']}: "
+        # Database is down: not this batch's fault. Put it back and wait.
+        print(f"[{WORKER_NAME}] database unavailable, will retry {msg.get('batch_id')}: "
               f"{str(error).splitlines()[0]}")
         time.sleep(DB_RETRY_SECONDS)
         channel.basic_nack(method.delivery_tag, requeue=True)
@@ -185,17 +317,17 @@ def handle_message(channel, method, properties, body):
         return
 
     channel.basic_ack(method.delivery_tag)   # ack only after the commit succeeded
-    print(f"[{WORKER_NAME}] {msg['batch_id']}: {rows} rows saved, {skipped} skipped, "
-          f"{bad} invalid ({time.monotonic() - started:.2f}s)")
+    print(f"[{WORKER_NAME}] {msg['batch_id']}: {saved} saved, {skipped} skipped, {bad} invalid"
+          f"{f', {alerts} alerts' if alerts else ''} ({time.monotonic() - started:.2f}s)")
 
 
 def main():
     connection = mq.connect(retries=30)
     channel = connection.channel()
     mq.declare_queues(channel)
-    channel.basic_qos(prefetch_count=1)   # one chunk at a time, so work spreads evenly
+    channel.basic_qos(prefetch_count=1)   # one batch at a time, so work spreads evenly
     channel.basic_consume(queue=config.QUEUE_RAW, on_message_callback=handle_message)
-    print(f"[{WORKER_NAME}] waiting for chunks on '{config.QUEUE_RAW}'")
+    print(f"[{WORKER_NAME}] waiting for batches on '{config.QUEUE_RAW}'")
     try:
         channel.start_consuming()
     except KeyboardInterrupt:

@@ -7,9 +7,22 @@ CREATE TABLE market_fees (
     market      TEXT PRIMARY KEY,           -- 'steam' or 'skinport'
     seller_fee  NUMERIC(5,4) NOT NULL       -- 0.15 = 15%
 );
+-- Steam adds 15% on top of what the seller receives (5% Steam + 10% CS2),
+-- so the seller keeps 1/1.15 of the listed price: a fee of about 13.04%.
 INSERT INTO market_fees (market, seller_fee) VALUES
-    ('steam',    0.15),
+    ('steam',    0.1304),
     ('skinport', 0.08);
+
+-- Exchange rates for the CSV trades (approximate: update before the demo).
+CREATE TABLE fx_rates (
+    currency      TEXT PRIMARY KEY,        -- USD, EUR, PKR, GBP
+    usd_per_unit  NUMERIC(12,6) NOT NULL   -- 1 EUR = 1.08 USD
+);
+INSERT INTO fx_rates (currency, usd_per_unit) VALUES
+    ('USD', 1),
+    ('EUR', 1.08),
+    ('GBP', 1.27),
+    ('PKR', 0.0036);
 
 -- One row per raw file or chunk the ingestor creates.
 CREATE TABLE batches (
