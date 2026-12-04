@@ -44,7 +44,8 @@ services:
 
   ingestor:
     build: ./app
-    command: python -m lootstock.ingestor
+    entrypoint: ["python", "-m", "lootstock.ingestor"]
+    profiles: ["jobs"]
     restart: "no"          # runs once and exits; a scheduler is added in a later step
     environment:
       RABBITMQ_URL: amqp://lootstock:lootstock@rabbitmq:5672/%2F
