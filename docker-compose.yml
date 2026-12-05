@@ -1,6 +1,7 @@
 # LootStock
-# Start the always-on services:  docker compose up -d
-# Run the ingestor once:         docker compose run --rm ingestor
+# Start everything:              docker compose up -d   (scheduler runs the ingestor every 5 min)
+# Run the ingestor once by hand: docker compose run --rm ingestor
+# Watch the scheduler:           docker compose logs -f scheduler
 # Watch the worker:              docker compose logs -f worker
 # Drop a messy trade CSV:        docker compose run --rm make-trades
 # Stop everything:               docker compose down        (keeps data)
@@ -60,7 +61,27 @@ services:
       rabbitmq:
         condition: service_healthy
 
+  scheduler:
+    build: ./app
+    image: lootstock-app
+    command: python -m lootstock.scheduler
+    restart: unless-stopped
+    environment:
+      RABBITMQ_URL: amqp://lootstock:lootstock@rabbitmq:5672/%2F
+      DATABASE_URL: postgresql://lootstock:lootstock@postgres:5432/lootstock
+      STAGING_DIR: /staging
+      SCHEDULE_MINUTES: "5"      # like cron: */5 * * * *
+      INGESTOR_ARGS: ""          # e.g. "--no-steam" to skip Steam
+      RAW_KEEP_HOURS: "3"        # retention: raw files kept for 3 hours
+      PRICES_KEEP_HOURS: "6"     # retention: price rows kept for 6 hours
+    volumes:
+      - ./staging:/staging
+    depends_on:
+      rabbitmq:
+        condition: service_healthy
+
   make-trades:
+    build: ./app
     image: lootstock-app
     entrypoint: ["python", "-m", "lootstock.make_trades"]
     profiles: ["jobs"]      # only runs on demand: docker compose run --rm make-trades
@@ -74,6 +95,8 @@ services:
     image: lootstock-app   # ingestor and worker share one image
     command: python -m lootstock.worker
     restart: unless-stopped  # if a worker crashes, Docker starts it again
+    deploy:
+      replicas: 4            # 4 identical workers; change with: docker compose up -d --scale worker=N
     environment:
       RABBITMQ_URL: amqp://lootstock:lootstock@rabbitmq:5672/%2F
       DATABASE_URL: postgresql://lootstock:lootstock@postgres:5432/lootstock

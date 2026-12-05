@@ -16,3 +16,8 @@ QUEUE_DEAD = "prices.dead"   # chunks that failed 3 times
 GAP_ALERT_PCT = float(os.getenv("GAP_ALERT_PCT", "5"))      # profit after fees that counts as a gap
 SPIKE_ALERT_PCT = float(os.getenv("SPIKE_ALERT_PCT", "15"))  # price change in about an hour
 TRADE_UTC_OFFSET_HOURS = 5   # CSV times without a timezone are Pakistan time (UTC+5)
+
+SCHEDULE_MINUTES = int(os.getenv("SCHEDULE_MINUTES", "5"))     # how often the ingestor runs
+INGESTOR_ARGS = os.getenv("INGESTOR_ARGS", "")                  # e.g. "--no-steam"
+RAW_KEEP_HOURS = float(os.getenv("RAW_KEEP_HOURS", "3"))        # raw files older than this are deleted
+PRICES_KEEP_HOURS = float(os.getenv("PRICES_KEEP_HOURS", "6"))  # price rows older than this are deleted
