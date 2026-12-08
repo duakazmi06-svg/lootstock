@@ -21,3 +21,6 @@ SCHEDULE_MINUTES = int(os.getenv("SCHEDULE_MINUTES", "5"))     # how often the i
 INGESTOR_ARGS = os.getenv("INGESTOR_ARGS", "")                  # e.g. "--no-steam"
 RAW_KEEP_HOURS = float(os.getenv("RAW_KEEP_HOURS", "3"))        # raw files older than this are deleted
 PRICES_KEEP_HOURS = float(os.getenv("PRICES_KEEP_HOURS", "6"))  # price rows older than this are deleted
+
+REDIS_URL = os.getenv("REDIS_URL", "redis://localhost:6379/0")
+EVENTS_CHANNEL = "lootstock:updates"   # Redis pub/sub channel for live updates

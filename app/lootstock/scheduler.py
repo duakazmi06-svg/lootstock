@@ -37,7 +37,7 @@ def run_ingestor():
     It may take at most 4 minutes, so two runs can never overlap."""
     command = [sys.executable, "-m", "lootstock.ingestor", *shlex.split(config.INGESTOR_ARGS)]
     try:
-        result = subprocess.run(command, timeout=config.SCHEDULE_MINUTES * 60 - 60)        result = subprocess.run(command, timeout=config.SCHEDULE_MINUTES * 60 - 20)
+        result = subprocess.run(command, timeout=config.SCHEDULE_MINUTES * 60 - 20)
         return result.returncode
     except subprocess.TimeoutExpired:
         print("Scheduler: ingestor took too long and was stopped")

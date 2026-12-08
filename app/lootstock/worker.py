@@ -22,7 +22,7 @@ from pathlib import Path
 
 import psycopg
 
-from . import config, mq
+from . import config, events, mq
 from .transform import BadItem, SkipItem, clean_skinport_item, clean_steam_item, clean_trade, name_key
 
 MAX_ATTEMPTS = 3
@@ -317,6 +317,9 @@ def handle_message(channel, method, properties, body):
         return
 
     channel.basic_ack(method.delivery_tag)   # ack only after the commit succeeded
+    events.publish({"type": "batch_done", "batch_id": msg["batch_id"], "source": msg["source"],
+                    "saved": saved, "alerts": alerts, "captured_at": msg["captured_at"],
+                    "worker": WORKER_NAME, "seconds": round(time.monotonic() - started, 2)})
     print(f"[{WORKER_NAME}] {msg['batch_id']}: {saved} saved, {skipped} skipped, {bad} invalid"
           f"{f', {alerts} alerts' if alerts else ''} ({time.monotonic() - started:.2f}s)")
 

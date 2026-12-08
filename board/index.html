@@ -1,0 +1,196 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>LootStock</title>
+<style>
+  :root {
+    --bg: #0f1420; --panel: #171e2d; --line: #263049; --text: #e6e9f0;
+    --muted: #8a94ab; --accent: #f2b33d; --good: #3ccf8e; --bad: #f0616d;
+  }
+  * { box-sizing: border-box; }
+  body { margin: 0; background: var(--bg); color: var(--text);
+         font: 14px/1.45 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif; }
+  header { display: flex; align-items: center; justify-content: space-between; flex-wrap: wrap; gap: 12px;
+           padding: 18px 24px; border-bottom: 1px solid var(--line); }
+  h1 { margin: 0; font-size: 22px; letter-spacing: .3px; }
+  h1 span { color: var(--accent); }
+  .sub { color: var(--muted); font-size: 13px; }
+  .status { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--muted); }
+  .dot { width: 9px; height: 9px; border-radius: 50%; background: var(--bad); }
+  .dot.live { background: var(--good); box-shadow: 0 0 0 4px rgba(60, 207, 142, .15); }
+  main { padding: 20px 24px; display: grid; gap: 18px; max-width: 1300px; margin: 0 auto; }
+  .kpis { display: grid; grid-template-columns: repeat(auto-fit, minmax(150px, 1fr)); gap: 12px; }
+  .kpi { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; padding: 14px 16px; }
+  .kpi .label { color: var(--muted); font-size: 12px; text-transform: uppercase; letter-spacing: .6px; }
+  .kpi .value { font-size: 26px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
+  .grid { display: grid; grid-template-columns: 2fr 1fr; gap: 18px; align-items: start; }
+  @media (max-width: 900px) { .grid { grid-template-columns: 1fr; } }
+  section { background: var(--panel); border: 1px solid var(--line); border-radius: 10px; overflow: hidden; }
+  section h2 { margin: 0; font-size: 14px; padding: 12px 16px; border-bottom: 1px solid var(--line);
+               display: flex; justify-content: space-between; align-items: baseline; gap: 8px; }
+  section h2 small { color: var(--muted); font-weight: 400; font-size: 12px; }
+  .scroll { overflow-x: auto; }
+  table { width: 100%; border-collapse: collapse; font-variant-numeric: tabular-nums; }
+  th, td { padding: 8px 12px; text-align: right; border-bottom: 1px solid var(--line); white-space: nowrap; }
+  th { color: var(--muted); font-weight: 500; font-size: 12px; }
+  th:first-child, td:first-child { text-align: left; white-space: normal; min-width: 220px; }
+  tr:last-child td { border-bottom: none; }
+  .pos { color: var(--good); font-weight: 600; }
+  .neg { color: var(--muted); }
+  .flash { animation: flash 1.2s ease-out; }
+  @keyframes flash { from { background: rgba(242, 179, 61, .18); } to { background: transparent; } }
+  ul { list-style: none; margin: 0; padding: 0; max-height: 330px; overflow-y: auto; }
+  li { padding: 8px 16px; border-bottom: 1px solid var(--line); font-size: 13px;
+       display: flex; gap: 10px; align-items: baseline; }
+  li .main { flex: 1; min-width: 0; }
+  li:last-child { border-bottom: none; }
+  .tag { display: inline-block; font-size: 11px; padding: 1px 7px; border-radius: 99px; margin-right: 6px;
+         border: 1px solid var(--line); color: var(--muted); }
+  .tag.gap { color: var(--good); border-color: rgba(60, 207, 142, .4); }
+  .tag.spike { color: var(--accent); border-color: rgba(242, 179, 61, .4); }
+  .worker { color: var(--accent); font-family: ui-monospace, Consolas, monospace; font-size: 12px; }
+  .time { color: var(--muted); font-size: 12px; white-space: nowrap; }
+  .empty { color: var(--muted); padding: 16px; }
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 24px 24px; }
+</style>
+</head>
+<body>
+<header>
+  <div>
+    <h1>Loot<span>Stock</span></h1>
+    <div class="sub">CS2 skin prices on Steam and Skinport, updated live</div>
+  </div>
+  <div class="status"><span class="dot" id="dot"></span><span id="status">Connecting…</span></div>
+</header>
+
+<main>
+  <div class="kpis">
+    <div class="kpi"><div class="label">Skinport items</div><div class="value" id="k-skinport">–</div></div>
+    <div class="kpi"><div class="label">Steam watchlist</div><div class="value" id="k-steam">–</div></div>
+    <div class="kpi"><div class="label">Alerts (last hour)</div><div class="value" id="k-alerts">–</div></div>
+    <div class="kpi"><div class="label">Batches (last hour)</div><div class="value" id="k-batches">–</div></div>
+    <div class="kpi"><div class="label">Last update</div><div class="value" id="k-updated">–</div></div>
+  </div>
+
+  <div class="grid">
+    <section>
+      <h2>Price gaps after fees <small id="gaps-time"></small></h2>
+      <div class="scroll">
+        <table>
+          <thead><tr>
+            <th>Item</th><th>Skinport</th><th>Steam</th>
+            <th title="Buy on Skinport, sell on Steam, after Steam's fee">Skinport → Steam</th>
+            <th title="Buy on Steam, sell on Skinport, after Skinport's fee">Steam → Skinport</th>
+          </tr></thead>
+          <tbody id="gaps"><tr><td colspan="5" class="empty">Waiting for data…</td></tr></tbody>
+        </table>
+      </div>
+    </section>
+
+    <div style="display:grid; gap:18px">
+      <section>
+        <h2>Alerts <small>gap ≥ 5% · spike ≥ 15%/h</small></h2>
+        <ul id="alerts"><li class="empty">No alerts yet</li></ul>
+      </section>
+      <section>
+        <h2>Live feed <small>pushed over WebSocket</small></h2>
+        <ul id="feed"><li class="empty">Waiting for workers…</li></ul>
+      </section>
+    </div>
+  </div>
+</main>
+
+<footer>Data: Skinport API and Steam Community Market · prices in USD · fees: Steam ≈13%, Skinport 8%</footer>
+
+<script>
+const $ = (id) => document.getElementById(id);
+const money = (v) => v == null ? "–" : "$" + Number(v).toLocaleString(undefined, { minimumFractionDigits: 2, maximumFractionDigits: 2 });
+const clock = (t) => t ? new Date(t).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }) : "–";
+const escapeHtml = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const pct = (v) => {
+  if (v == null) return "<td>–</td>";
+  const n = Number(v);
+  return `<td class="${n >= 5 ? "pos" : "neg"}">${n > 0 ? "+" : ""}${n.toFixed(1)}%</td>`;
+};
+
+async function getJson(path) {
+  const res = await fetch(path);
+  if (!res.ok) throw new Error(path + " " + res.status);
+  return res.json();
+}
+
+async function refresh() {
+  try {
+    const [summary, gaps, alerts] = await Promise.all([
+      getJson("/api/summary"), getJson("/api/gaps"), getJson("/api/alerts"),
+    ]);
+    $("k-skinport").textContent = Number(summary.skinport_items).toLocaleString();
+    $("k-steam").textContent = summary.steam_items;
+    $("k-alerts").textContent = summary.alerts_last_hour;
+    $("k-batches").textContent = summary.batches_last_hour;
+    $("k-updated").textContent = clock(summary.last_update);
+
+    $("gaps").innerHTML = gaps.length ? gaps.map((g) => `<tr>
+        <td>${escapeHtml(g.item)}</td><td>${money(g.skinport_price)}</td><td>${money(g.steam_price)}</td>
+        ${pct(g.buy_skinport_pct)}${pct(g.buy_steam_pct)}</tr>`).join("")
+      : `<tr><td colspan="5" class="empty">No Steam prices yet. They arrive with the next scheduled run.</td></tr>`;
+    $("gaps-time").textContent = gaps.length ? "snapshot " + clock(gaps[0].captured_at) : "";
+
+    $("alerts").innerHTML = alerts.length ? alerts.map((a) => `<li><span class="main">
+        <span class="tag ${a.type}">${a.type}</span>${escapeHtml(a.item)}
+        <b>${Number(a.value) > 0 ? "+" : ""}${Number(a.value).toFixed(1)}%</b></span>
+        <span class="time">${clock(a.created_at)}</span></li>`).join("")
+      : `<li class="empty">No alerts yet</li>`;
+  } catch (err) {
+    console.error(err);
+  }
+}
+
+// Many batches finish within a second of each other, so wait a moment and refresh once.
+let refreshTimer = null;
+function refreshSoon() {
+  clearTimeout(refreshTimer);
+  refreshTimer = setTimeout(refresh, 1500);
+}
+
+function addToFeed(e) {
+  const feed = $("feed");
+  if (feed.querySelector(".empty")) feed.innerHTML = "";
+  const li = document.createElement("li");
+  li.className = "flash";
+  li.innerHTML = `<span class="main"><span class="worker">${escapeHtml(e.worker)}</span> ${escapeHtml(e.batch_id)}: ${e.saved} saved`
+    + (e.alerts ? `, <b>${e.alerts} alerts</b>` : "")
+    + `</span><span class="time">${clock(new Date())}</span>`;
+  feed.prepend(li);
+  while (feed.children.length > 40) feed.lastChild.remove();
+}
+
+// One WebSocket per tab. If it drops (API restart, Wi-Fi), reconnect with growing waits.
+let retryDelay = 1000;
+function connect() {
+  const ws = new WebSocket((location.protocol === "https:" ? "wss://" : "ws://") + location.host + "/ws");
+  ws.onopen = () => {
+    retryDelay = 1000;
+    $("dot").classList.add("live");
+    $("status").textContent = "Live via WebSocket";
+    refresh();
+  };
+  ws.onmessage = (msg) => {
+    const e = JSON.parse(msg.data);
+    if (e.type === "batch_done") { addToFeed(e); refreshSoon(); }
+  };
+  ws.onclose = () => {
+    $("dot").classList.remove("live");
+    $("status").textContent = "Reconnecting…";
+    setTimeout(connect, retryDelay);
+    retryDelay = Math.min(retryDelay * 2, 15000);
+  };
+}
+
+refresh();
+connect();
+</script>
+</body>
+</html>

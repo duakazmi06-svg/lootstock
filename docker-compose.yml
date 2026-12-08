@@ -1,5 +1,6 @@
 # LootStock
 # Start everything:              docker compose up -d   (scheduler runs the ingestor every 5 min)
+# Open the LootStock page:       http://localhost:8080
 # Run the ingestor once by hand: docker compose run --rm ingestor
 # Watch the scheduler:           docker compose logs -f scheduler
 # Watch the worker:              docker compose logs -f worker
@@ -44,6 +45,35 @@ services:
       interval: 10s
       timeout: 5s
       retries: 10
+
+  redis:
+    image: redis:7.4-alpine
+    restart: unless-stopped   # pub/sub messenger: workers announce "batch done", the API listens
+
+  api:
+    build: ./app
+    image: lootstock-app
+    command: uvicorn lootstock.api:app --host 0.0.0.0 --port 8000
+    restart: unless-stopped
+    environment:
+      DATABASE_URL: postgresql://lootstock:lootstock@postgres:5432/lootstock
+      REDIS_URL: redis://redis:6379/0
+    depends_on:
+      postgres:
+        condition: service_healthy
+      redis:
+        condition: service_started
+
+  board:
+    image: nginx:1.27-alpine
+    restart: unless-stopped
+    ports:
+      - "8080:80"             # the LootStock page: http://localhost:8080
+    volumes:
+      - ./board/index.html:/usr/share/nginx/html/index.html:ro
+      - ./board/nginx.conf:/etc/nginx/conf.d/default.conf:ro
+    depends_on:
+      - api
 
   ingestor:
     build: ./app
@@ -101,6 +131,7 @@ services:
       RABBITMQ_URL: amqp://lootstock:lootstock@rabbitmq:5672/%2F
       DATABASE_URL: postgresql://lootstock:lootstock@postgres:5432/lootstock
       STAGING_DIR: /staging
+      REDIS_URL: redis://redis:6379/0
     volumes:
       - ./staging:/staging:ro  # workers only read raw files, never change them
     depends_on:
