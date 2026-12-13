@@ -5,6 +5,7 @@ REST (the page asks once when it opens, and again after each update):
   GET /api/gaps      latest Steam vs Skinport prices, biggest gap after fees first
   GET /api/alerts    most recent gap and spike alerts
   GET /api/health    is the API able to reach Postgres and Redis?
+  GET /api/steam     ask Steam for one item's price right now (via curl)
 
 WebSocket:
   /ws   each open browser tab keeps one WebSocket. A background task listens to
@@ -15,14 +16,18 @@ Run it:  docker compose up -d api
 """
 import asyncio
 import json
+import threading
+import time
 from contextlib import asynccontextmanager
 
 import psycopg
 import redis.asyncio as aioredis
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import JSONResponse
 from psycopg.rows import dict_row
 
 from . import config
+from .ingestor import steam_get
 
 
 # ---------------------------------------------------------------- live updates
@@ -158,3 +163,38 @@ def alerts(limit: int = 20):
            LIMIT %s""",
         (min(limit, 100),),
     )
+
+
+# ---------------------------------------------------------------- Steam, live
+
+STEAM_MIN_GAP_SECONDS = 3     # our own limit, so nobody can spam Steam through this API
+_steam_lock = threading.Lock()
+_last_steam_call = 0.0
+
+
+@app.get("/api/steam")
+def steam_price(item: str = "AK-47 | Redline (Field-Tested)"):
+    """Ask Steam for one item's price right now.
+
+    Steam's market API blocks scripts such as Python's requests and Postman
+    (it answers 429). Our pipeline gets around this by calling Steam with
+    curl, so this endpoint does the same: Postman asks our API, our API asks
+    Steam through curl, and Steam's answer comes back unchanged."""
+    global _last_steam_call
+    with _steam_lock:
+        wait = STEAM_MIN_GAP_SECONDS - (time.monotonic() - _last_steam_call)
+        if wait > 0:
+            return JSONResponse(status_code=429, content={
+                "error": f"Slow down: one Steam call every {STEAM_MIN_GAP_SECONDS}s. Try again in {wait:.1f}s."})
+        _last_steam_call = time.monotonic()
+        try:
+            status, body = steam_get(item)
+        except Exception as error:
+            return JSONResponse(status_code=502, content={"error": f"Could not reach Steam: {error}"})
+
+    try:
+        steam_answer = json.loads(body)
+    except ValueError:
+        steam_answer = body
+    result = {"item": item, "fetched_with": "curl", "steam_status": status, "steam_response": steam_answer}
+    return JSONResponse(status_code=200 if status == 200 else 502, content=result)
